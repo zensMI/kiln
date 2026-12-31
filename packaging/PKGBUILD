@@ -1,0 +1,24 @@
+# Maintainer: Emilio N. Silva <zensMI@users.noreply.github.com>
+# Installs the static musl binary from the GitHub release of the matching tag.
+pkgname=kiln-bin
+_pkgname=kiln
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Local CI/CD pipeline runner on rootless Podman with an MCP server"
+arch=('x86_64')
+url="https://github.com/zensMI/kiln"
+license=('MIT')
+depends=('podman')
+optdepends=(
+  'act: run GitHub Actions workflows'
+  'minisign: sign and verify artifacts'
+  'openssh: qemu-ssh engine'
+)
+provides=('kiln')
+conflicts=('kiln')
+source=("$url/releases/download/v$pkgver/kiln-x86_64-linux-musl")
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "$srcdir/kiln-x86_64-linux-musl" "$pkgdir/usr/bin/kiln"
+}
