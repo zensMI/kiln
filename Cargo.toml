@@ -1,6 +1,6 @@
 [package]
 name = "kiln"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Local CI/CD pipeline runner on rootless Podman with an MCP server"
 authors = ["Emilio N. Silva"]

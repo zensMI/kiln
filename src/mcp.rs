@@ -10,8 +10,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::artifacts::{self, Artifact};
-use crate::cli::{doctor_report, run_pipeline, RunOptions};
+use crate::cli::{doctor_report, init_repo, run_pipeline, RunOptions};
 use crate::config;
+use crate::verify;
 
 #[derive(Debug, Clone)]
 pub struct KilnMcp {
@@ -51,6 +52,37 @@ pub struct LogsRequest {
     pub repo_path: String,
     /// Trailing lines to return. Default: 200.
     pub tail_lines: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct InitRequest {
+    /// Path to the target repository.
+    pub repo_path: String,
+    /// Overwrite an existing kiln.toml.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct VerifyRequest {
+    /// Path to the target repository that holds kiln.toml.
+    pub repo_path: String,
+    /// Target names to verify. Empty or ["all"] verifies every delivered target.
+    #[serde(default)]
+    pub targets: Vec<String>,
+    /// minisign public key file. Omit to use KILN_MINISIGN_PUBKEY or ~/.minisign/minisign.pub.
+    pub pubkey: Option<String>,
+}
+
+fn init_json(repo_path: &str, force: bool) -> Value {
+    match init_repo(&PathBuf::from(repo_path), force) {
+        Ok((path, toml)) => json!({
+            "status": "ok",
+            "path": path.to_string_lossy(),
+            "toml": toml,
+        }),
+        Err(e) => json!({ "status": "error", "error": e }),
+    }
 }
 
 fn tail_lines(text: &str, n: usize) -> String {
@@ -130,6 +162,18 @@ impl KilnMcp {
     async fn kiln_logs(&self, Parameters(req): Parameters<LogsRequest>) -> String {
         logs_json(&req.repo_path, req.tail_lines).to_string()
     }
+
+    #[tool(description = "Create kiln.toml from the repository layout (Rust, Node or GitHub workflow). Returns the written path and TOML.")]
+    async fn kiln_init(&self, Parameters(req): Parameters<InitRequest>) -> String {
+        init_json(&req.repo_path, req.force).to_string()
+    }
+
+    #[tool(description = "Verify delivered artifacts of a repository: SHA256SUMS.txt hashes and coverage, and minisign signatures when a public key is available.")]
+    async fn kiln_verify(&self, Parameters(req): Parameters<VerifyRequest>) -> String {
+        let pubkey = req.pubkey.map(PathBuf::from);
+        let report = verify::verify(&PathBuf::from(&req.repo_path), &req.targets, pubkey).await;
+        to_json(&report)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -138,7 +182,7 @@ impl ServerHandler for KilnMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kiln", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Local CI runner on rootless Podman. kiln_run builds a repository and returns artifacts; kiln_list_artifacts lists delivered artifacts; kiln_logs returns the tail of the last run log; kiln_doctor checks the host tools.",
+                "Local CI runner on rootless Podman. kiln_init writes kiln.toml from the repository layout; kiln_run builds a repository and returns artifacts; kiln_list_artifacts lists delivered artifacts; kiln_logs returns the tail of the last run log; kiln_verify checks hashes and signatures; kiln_doctor checks the host tools.",
             )
     }
 }

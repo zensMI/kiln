@@ -2,7 +2,7 @@
 # Installs the static musl binary from the GitHub release of the matching tag.
 pkgname=kiln-bin
 _pkgname=kiln
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Local CI/CD pipeline runner on rootless Podman with an MCP server"
 arch=('x86_64')

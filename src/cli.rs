@@ -40,6 +40,8 @@ pub enum Commands {
     Doctor(DoctorArgs),
     /// Verify delivered artifacts: hashes and minisign signatures.
     Verify(VerifyArgs),
+    /// Remove delivered artifacts, caches and local images.
+    Clean(CleanArgs),
     /// Serve the MCP tools over stdio.
     Mcp,
 }
@@ -103,6 +105,25 @@ pub struct DoctorArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Target repository. Defaults to the current directory.
+    #[arg(long, default_value = ".")]
+    pub repo: PathBuf,
+    /// Remove the output directory and leftover staging files. Default when no flag is given.
+    #[arg(long)]
+    pub output: bool,
+    /// Remove the Podman cache volumes.
+    #[arg(long)]
+    pub caches: bool,
+    /// Remove the local kiln images.
+    #[arg(long)]
+    pub images: bool,
+    /// Remove output, caches and images.
+    #[arg(long)]
+    pub all: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct VerifyArgs {
     /// Target repository. Defaults to the current directory.
     #[arg(long, default_value = ".")]
@@ -131,6 +152,7 @@ pub async fn run(cli: Cli) -> i32 {
         Commands::Images(args) => cmd_images(args).await,
         Commands::Doctor(args) => cmd_doctor(args).await,
         Commands::Verify(args) => cmd_verify(args).await,
+        Commands::Clean(args) => cmd_clean(args).await,
         Commands::Mcp => match mcp::serve().await {
             Ok(()) => 0,
             Err(e) => {
@@ -227,15 +249,141 @@ async fn cmd_verify(args: VerifyArgs) -> i32 {
 }
 
 fn cmd_init(args: InitArgs) -> Result<(), String> {
-    let repo = fs::canonicalize(&args.repo).map_err(|e| format!("invalid repo path {}: {e}", args.repo.display()))?;
+    let (path, _) = init_repo(&args.repo, args.force)?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// Write `kiln.toml` from the repository layout. Returns the path and its text.
+pub fn init_repo(repo: &Path, force: bool) -> Result<(PathBuf, String), String> {
+    let repo = fs::canonicalize(repo).map_err(|e| format!("invalid repo path {}: {e}", repo.display()))?;
     let path = repo.join("kiln.toml");
-    if path.exists() && !args.force {
+    if path.exists() && !force {
         return Err(format!("{} already exists (use --force to overwrite)", path.display()));
     }
     let cfg = config::detect(&repo)?;
-    fs::write(&path, render_toml(&cfg)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    println!("wrote {}", path.display());
-    Ok(())
+    let text = render_toml(&cfg);
+    fs::write(&path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok((path, text))
+}
+
+async fn cmd_clean(args: CleanArgs) -> i32 {
+    let selected = args.output || args.caches || args.images || args.all;
+    let output = args.output || args.all || !selected;
+    let caches = args.caches || args.all;
+    let images = args.images || args.all;
+    let mut failed = false;
+
+    if output {
+        match clean_output(&args.repo) {
+            Ok(done) => println!("{done}"),
+            Err(e) => {
+                eprintln!("kiln clean: {e}");
+                failed = true;
+            }
+        }
+        for dir in leftover_staging() {
+            match fs::remove_dir_all(&dir) {
+                Ok(()) => println!("removed {}", dir.display()),
+                Err(e) => {
+                    eprintln!("kiln clean: cannot remove {}: {e}", dir.display());
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    if caches {
+        for volume in ["kiln-cargo-registry", "kiln-bun-cache", "kiln-xwin-cache"] {
+            match podman_remove(&["volume", "exists", volume], &["volume", "rm", "-f", volume]).await {
+                Ok(true) => println!("removed volume {volume}"),
+                Ok(false) => println!("nothing to remove: volume {volume}"),
+                Err(e) => {
+                    eprintln!("kiln clean: volume {volume}: {e}");
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    if images {
+        for tag in [LINUX_IMAGE, WIN_IMAGE] {
+            match podman_remove(&["image", "exists", tag], &["rmi", "-f", tag]).await {
+                Ok(true) => println!("removed image {tag}"),
+                Ok(false) => println!("nothing to remove: image {tag}"),
+                Err(e) => {
+                    eprintln!("kiln clean: image {tag}: {e}");
+                    failed = true;
+                }
+            }
+        }
+    }
+
+    if failed {
+        1
+    } else {
+        0
+    }
+}
+
+fn clean_output(repo: &Path) -> Result<String, String> {
+    let repo = fs::canonicalize(repo).map_err(|e| format!("invalid repo path {}: {e}", repo.display()))?;
+    let (cfg, _) = config::load(&repo)?;
+    let dir = repo.join(&cfg.project.output_dir);
+    if !dir.exists() {
+        return Ok(format!("nothing to remove: {}", dir.display()));
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
+    Ok(format!("removed {}", dir.display()))
+}
+
+/// Staging and build context dirs left behind when a run or build was killed.
+fn leftover_staging() -> Vec<PathBuf> {
+    let base = std::env::temp_dir();
+    let Ok(entries) = fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                return false;
+            };
+            name == "kiln-out" || name.starts_with("kiln-build-")
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Return true when the object existed and was removed, false when it was absent.
+async fn podman_remove(exists_args: &[&str], remove_args: &[&str]) -> Result<bool, String> {
+    let exists = Command::new("podman")
+        .args(exists_args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("cannot run podman: {e}"))?;
+    if !exists.status.success() {
+        return Ok(false);
+    }
+    let out = Command::new("podman")
+        .args(remove_args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| format!("cannot run podman: {e}"))?;
+    if out.status.success() {
+        Ok(true)
+    } else {
+        let text = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if text.is_empty() {
+            format!("podman exited with {}", out.status)
+        } else {
+            text
+        })
+    }
 }
 
 async fn cmd_images(args: ImagesArgs) -> i32 {

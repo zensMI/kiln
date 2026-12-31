@@ -132,6 +132,21 @@ Confere, em cada `<output_dir>/<target>/`:
 
 A chave pública vem de `--pubkey`, de `KILN_MINISIGN_PUBKEY` ou de `~/.minisign/minisign.pub`. Se houver assinatura e nenhuma chave pública, isso é um problema. Artefatos sem `.minisig` são contados como não assinados e não falham. Exit code 1 se houver qualquer problema.
 
+### `kiln clean`
+
+```
+kiln clean [--repo <dir>] [--output] [--caches] [--images] [--all]
+```
+
+Remove o que o kiln criou:
+
+- `--output` (padrão quando nenhuma opção é dada): apaga `<output_dir>` (artefatos, manifesto, log) e sobras de `/tmp/kiln-out` e `/tmp/kiln-build-*`.
+- `--caches`: remove os volumes Podman `kiln-cargo-registry`, `kiln-bun-cache` e `kiln-xwin-cache`.
+- `--images`: remove as imagens locais `localhost/kiln-linux:slim` e `localhost/kiln-win-cross:slim`.
+- `--all`: liga as três opções acima.
+
+Itens ausentes são ignorados. Exit code 1 se alguma remoção falhar.
+
 ### `kiln mcp`
 
 ```
@@ -140,9 +155,11 @@ kiln mcp
 
 Sobe o servidor MCP over stdio, com as tools:
 
+- `kiln_init(repo_path, force?)` — escreve `kiln.toml` a partir do layout do repo e devolve o caminho e o TOML.
 - `kiln_run(repo_path, targets, sign?, workflow?)` — roda o pipeline e devolve o mesmo JSON do `kiln run --json`.
 - `kiln_list_artifacts(repo_path)` — lê o `manifest.json` e devolve os artefatos entregues; sem manifesto, varre o `output_dir`.
 - `kiln_logs(repo_path, tail_lines?)` — devolve o fim do `<output_dir>/last-run.log` (padrão: 200 linhas).
+- `kiln_verify(repo_path, targets?, pubkey?)` — devolve o mesmo JSON do `kiln verify --json`.
 - `kiln_doctor()` — devolve o relatório do doctor.
 
 Config de exemplo no cliente MCP:
@@ -251,7 +268,7 @@ kiln/
 ├── src/
 │   ├── main.rs                   # entrypoint
 │   ├── cli.rs                    # subcomandos, pipeline, doctor, build de imagens
-│   ├── mcp.rs                    # servidor MCP (kiln_run, kiln_list_artifacts, kiln_doctor)
+│   ├── mcp.rs                    # servidor MCP (kiln_init, kiln_run, kiln_list_artifacts, kiln_logs, kiln_verify, kiln_doctor)
 │   ├── config.rs                 # kiln.toml, autodetecção, secrets
 │   ├── artifacts.rs              # coleta por glob, SHA-256, SHA256SUMS.txt, manifest.json
 │   ├── sign.rs                   # minisign
@@ -280,9 +297,9 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-O workflow `ci` roda clippy, os testes (`src/*` e `tests/cli.rs`), o build estático musl e um job `qemu-ssh` que sobe um `sshd` Debian em Docker e roda `kiln run` + `kiln verify` contra ele.
+O workflow `ci` roda clippy, os testes (`src/*` e `tests/cli.rs`), o build estático musl e um job `qemu-ssh`. O job cria um `sshd` Debian em Docker parado; o `kiln run` sobe o contêiner com `vm.start_cmd`, roda, e para o contêiner com `vm.stop_cmd`. Depois do run, o job confere que o contêiner está parado e roda `kiln verify`.
 
-O workflow `windows-vm` (`workflow_dispatch`) usa um runner `windows-latest`: habilita o OpenSSH do Windows com Git Bash como shell padrão, gera uma chave, e roda o kiln (via WSL) com o engine `qemu-ssh` contra o próprio host Windows. Ele exercita o caminho real do shell remoto Windows.
+O workflow `windows-vm` (`workflow_dispatch`) usa um runner `windows-latest`: habilita o OpenSSH do Windows com Git Bash como shell padrão, gera uma chave, e roda o kiln (via WSL) com o engine `qemu-ssh` contra o próprio host Windows. Ele exercita o caminho real do shell remoto Windows e já passou no runner do GitHub Actions.
 
 ## Distribuição
 
@@ -292,11 +309,11 @@ cargo install --path .                                   # instala do checkout
 ```
 
 - **Release**: uma tag `v*` dispara o workflow `release`, que compila `x86_64-unknown-linux-musl` e publica `kiln-x86_64-linux-musl` e `.sha256` no GitHub Release.
-- **Arch Linux**: `packaging/PKGBUILD` empacota o binário musl do release como `kiln-bin` (`makepkg -si`). Ajuste `pkgver` para a tag e `url` para o dono real do repositório, se for diferente.
+- **Arch Linux**: `packaging/PKGBUILD` empacota o binário musl do release como `kiln-bin` (`makepkg -si`). `pkgver` precisa ser igual à tag do release (`v<pkgver>`).
 
 ## Limites conhecidos
 
-- O engine `qemu-ssh` foi validado de ponta a ponta com um `sshd` real num contêiner Docker (start, espera, envio, execução, coleta e stop) e o mesmo teste roda no CI. O shell remoto precisa aceitar bash. O workflow `windows-vm` cobre o OpenSSH do Windows com Git Bash, mas depende de um runner Windows e ainda não foi executado.
+- O engine `qemu-ssh` foi validado de ponta a ponta com um `sshd` real num contêiner Docker (start, espera, envio, execução, coleta e stop) e o mesmo teste roda no CI. O shell remoto precisa aceitar bash. O workflow `windows-vm` cobre o OpenSSH do Windows com Git Bash e já passou no runner do GitHub Actions. Uma VM Windows nativa com `virsh start`/`virsh shutdown` ainda não foi testada pelo projeto; o ciclo de `start_cmd`/`stop_cmd` é coberto pelo contêiner Docker no CI.
 - A imagem Windows inclui `wine`, `wine64` e `wine32` para rodar binários de 32 e 64 bits em testes. A compilação cross usa mingw-w64 e `cargo-xwin` com os alvos `x86_64-pc-windows-msvc` e `i686-pc-windows-msvc`. Para 32 bits, use `--xwin-arch x86` (o padrão do cargo-xwin é `x86_64 aarch64`):
 
 ```bash

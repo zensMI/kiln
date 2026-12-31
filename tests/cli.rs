@@ -77,6 +77,26 @@ fn verify_ok_and_tampered() {
 }
 
 #[test]
+fn clean_removes_output_and_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    write(
+        &repo.join("kiln.toml"),
+        "[project]\nname = \"demo\"\noutput_dir = \"dist/ci\"\n\n[targets.linux]\nartifacts = [\"out/*\"]\n",
+    );
+    write(&repo.join("dist/ci/linux/app.bin"), "data");
+    write(&repo.join("dist/ci/manifest.json"), "{}");
+
+    let out = kiln().args(["clean", "--repo"]).arg(repo).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!repo.join("dist/ci").exists());
+
+    let again = kiln().args(["clean", "--repo"]).arg(repo).output().unwrap();
+    assert!(again.status.success());
+    assert!(String::from_utf8_lossy(&again.stdout).contains("nothing to remove"));
+}
+
+#[test]
 fn run_rejects_unknown_target_and_writes_no_manifest() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path();

@@ -39,7 +39,7 @@ jobs:
         with:
           name: kiln-x86_64-linux-musl
           path: bin
-      - name: Start sshd container
+      - name: Build sshd image and create container
         run: |
           chmod +x bin/kiln
           ssh-keygen -t ed25519 -N "" -f "$RUNNER_TEMP/vmkey" -q
@@ -57,16 +57,8 @@ jobs:
           CMD ["/usr/sbin/sshd", "-D", "-e"]
           EOF
           docker build -t kiln-sshd "$RUNNER_TEMP/sshd"
-          docker run -d --rm --name kiln-sshd -p 127.0.0.1:2222:22 kiln-sshd
-          for i in $(seq 1 30); do
-            if ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p 2222 \
-                -i "$RUNNER_TEMP/vmkey" kiln@127.0.0.1 true 2>/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs kiln-sshd
-          exit 1
+          # Created stopped: kiln starts it with vm.start_cmd and stops it with vm.stop_cmd.
+          docker create --name kiln-sshd -p 127.0.0.1:2222:22 kiln-sshd
       - name: Run qemu-ssh target
         run: |
           mkdir -p repo
@@ -85,6 +77,8 @@ jobs:
           env = { MODE = "ci" }
 
           [targets.remote.vm]
+          start_cmd = "docker start kiln-sshd"
+          stop_cmd = "docker stop kiln-sshd"
           host = "127.0.0.1"
           user = "kiln"
           port = 2222
@@ -97,5 +91,7 @@ jobs:
           test "$(cat repo/dist/ci/remote/hello.txt)" = hello-from-remote
           test "$(cat repo/dist/ci/remote/mode.txt)" = ci
           ./bin/kiln verify --repo repo
+          # The engine must have stopped the container after the run.
+          test "$(docker inspect -f '{{.State.Running}}' kiln-sshd)" = false
       - if: always()
         run: docker rm -f kiln-sshd || true
