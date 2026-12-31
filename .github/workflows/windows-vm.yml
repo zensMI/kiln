@@ -57,6 +57,6 @@ jobs:
       - name: Run qemu-ssh against Windows OpenSSH
         shell: pwsh
         run: |
-          $repo = (Get-Location).Path
-          $script = (wsl wslpath -a "$repo") + '/ci/windows-vm-test.sh'
+          $repo = ((Get-Location).Path) -replace '\\','/'
+          $script = (wsl wslpath -a -u "$repo") + '/ci/windows-vm-test.sh'
           wsl bash $script
