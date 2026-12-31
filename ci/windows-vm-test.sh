@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs inside WSL on a Windows runner: kiln (Linux) drives the Windows OpenSSH
 # server over the qemu-ssh engine. The sshd default shell must be Git Bash.
-set -euo pipefail
+set -eu
 cd "$(dirname "$0")/.."
 
 host_ip=$(ip route show default | awk '{print $3}')
@@ -33,7 +33,8 @@ EOF
 
 printf 'MY_SECRET=top-secret\n' > "$repo/.secrets"
 chmod +x bin/kiln
-./bin/kiln run --repo "$repo" --json | tee /tmp/kiln-win-report.json
+./bin/kiln run --repo "$repo" --json > /tmp/kiln-win-report.json
+cat /tmp/kiln-win-report.json
 grep -q '"status": "ok"' /tmp/kiln-win-report.json
 test "$(cat "$repo/dist/ci/win/hello.txt")" = hello-from-windows
 ./bin/kiln verify --repo "$repo"
